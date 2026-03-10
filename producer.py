@@ -14,18 +14,33 @@ How it works:
 import json
 import time
 import random
-from kafka import KafkaProducer
+from confluent_kafka import Producer
 from datetime import datetime
+import config
 
-# Configure the Kafka Producer
-# - Connects to Kafka broker at localhost:9092
-# - Serializes messages to JSON format
-producer = KafkaProducer(
-    bootstrap_servers=['localhost:9092'],
-    value_serializer=lambda v: json.dumps(v).encode('utf-8'),
-    acks='all',  # Wait for all replicas to acknowledge
-    retries=3    # Retry up to 3 times if sending fails
-)
+
+def delivery_report(err, msg):
+    """
+    Called once for each message produced to indicate delivery result.
+    Triggered by poll() or flush().
+    """
+    if err is not None:
+        print(f'Message delivery failed: {err}')
+    else:
+        pass  # Message delivered successfully
+
+
+# Configure the Kafka Producer with SASL authentication for Confluent Cloud
+producer = Producer({
+    'bootstrap.servers': config.BOOTSTRAP_SERVERS,
+    'security.protocol': config.SECURITY_PROTOCOL,
+    'sasl.mechanism': config.SASL_MECHANISM,
+    'sasl.username': config.API_KEY,
+    'sasl.password': config.API_SECRET,
+    'acks': 'all',
+    'retries': 3,
+    'delivery.report.callback': delivery_report
+})
 
 # Sample products available in the store
 PRODUCTS = [
@@ -38,6 +53,7 @@ PRODUCTS = [
     'Webcam',
     'Desk Lamp'
 ]
+
 
 def generate_order():
     """
@@ -83,11 +99,15 @@ def main():
             # Send the order to the Kafka topic
             # - Topic: "order-events"
             # - Value: The order dictionary (automatically serialized to JSON)
-            future = producer.send('order-events', value=order)
+            producer.produce(
+                config.TOPIC,
+                key=str(order['order_id']).encode('utf-8'),
+                value=json.dumps(order).encode('utf-8'),
+                callback=delivery_report
+            )
             
-            # Optional: Wait for the message to be sent
-            # If there's an error, it will raise an exception
-            record_metadata = future.get(timeout=10)
+            # Wait for any outstanding messages to be delivered
+            producer.poll(0)
             
             order_count += 1
             print(f"[Order #{order_count}] Order ID: {order['order_id']:5d} | "
@@ -101,11 +121,11 @@ def main():
     except KeyboardInterrupt:
         print("\n\nShutting down producer...")
     finally:
-        # Ensure all messages are sent before closing
+        # Ensure all remaining messages are delivered
         producer.flush()
-        producer.close()
         print(f"Producer closed. Total orders sent: {order_count}")
 
 
 if __name__ == '__main__':
     main()
+

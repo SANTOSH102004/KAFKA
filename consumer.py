@@ -17,22 +17,26 @@ Consumer Group:
 """
 
 import json
-from kafka import KafkaConsumer
+from confluent_kafka import Consumer, KafkaError
 from datetime import datetime
+import config
 
-# Configure the Kafka Consumer
-# - bootstrap_servers: Connect to Kafka broker
-# - group_id: Consumer group for offset tracking
-# - auto_offset_reset: 'earliest' means start from the beginning of the topic
-# - value_deserializer: Convert JSON bytes back to Python dictionary
-consumer = KafkaConsumer(
-    'order-events',  # Subscribe to this topic
-    bootstrap_servers=['localhost:9092'],
-    group_id='order-processing-group',
-    auto_offset_reset='earliest',
-    value_deserializer=lambda m: json.loads(m.decode('utf-8')),
-    session_timeout_ms=30000
-)
+
+# Configure the Kafka Consumer with SASL authentication for Confluent Cloud
+consumer = Consumer({
+    'bootstrap.servers': config.BOOTSTRAP_SERVERS,
+    'security.protocol': config.SECURITY_PROTOCOL,
+    'sasl.mechanism': config.SASL_MECHANISM,
+    'sasl.username': config.API_KEY,
+    'sasl.password': config.API_SECRET,
+    'group.id': 'order-processing-group',
+    'auto.offset.reset': 'earliest',
+    'session.timeout.ms': 30000,
+    'enable.auto.commit': True
+})
+
+# Subscribe to topic
+consumer.subscribe([config.TOPIC])
 
 
 def format_order_display(order_data, message_count):
@@ -81,11 +85,24 @@ def main():
     try:
         # The consumer will poll indefinitely
         # Each iteration receives a batch of messages (or waits if none available)
-        for message in consumer:
+        while True:
+            msg = consumer.poll(timeout=1.0)
+            
+            if msg is None:
+                continue
+            
+            if msg.error():
+                if msg.error().code() == KafkaError._PARTITION_EOF:
+                    # End of partition event
+                    continue
+                else:
+                    print(f"Consumer error: {msg.error()}")
+                    continue
+            
             message_count += 1
             
             # message.value is the deserialized order dictionary
-            order = message.value
+            order = json.loads(msg.value().decode('utf-8'))
             
             # Extract order details
             quantity = order.get('quantity', 0)
@@ -116,3 +133,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
